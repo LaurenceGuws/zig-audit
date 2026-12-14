@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Compare a reviewed pre-migration binary and the candidate in isolated fixtures."""
+import argparse
 import itertools
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
-BASELINE, CANDIDATE = [Path(arg).resolve() for arg in sys.argv[1:]]
+parser = argparse.ArgumentParser()
+parser.add_argument("baseline", type=Path)
+parser.add_argument("candidate", type=Path)
+parser.add_argument("--version-change", nargs=2, metavar=("OLD", "NEW"))
+options = parser.parse_args()
+BASELINE, CANDIDATE = options.baseline.resolve(), options.candidate.resolve()
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -59,6 +64,7 @@ def main():
         cases = list(dict.fromkeys(cases))
         help_count = 0
         exact_count = 0
+        version_count = 0
         differences = []
         for argv in cases:
             old = invoke(BASELINE, argv, root)
@@ -67,11 +73,20 @@ def main():
                 help_count += 1
                 if new[0] != 0 or new[2] or b"Usage:" not in new[1]:
                     differences.append((argv, old, new))
+            elif (options.version_change and old[0] == new[0] == 0 and
+                  old[2] == new[2] == b"" and old[1].startswith(b'{"schema":"zig-audit.version/v1",')):
+                before = json.dumps(options.version_change[0], ensure_ascii=True).encode()
+                after = json.dumps(options.version_change[1], ensure_ascii=True).encode()
+                old_field = b'"version":' + before
+                if old[1].count(old_field) != 1 or new[1] != old[1].replace(old_field, b'"version":' + after, 1):
+                    differences.append((argv, old, new))
+                else:
+                    version_count += 1
             elif old != new:
                 differences.append((argv, old, new))
             else:
                 exact_count += 1
-        print(f"Parity: {exact_count} byte-exact, {help_count} help comparisons, {len(differences)} differences")
+        print(f"Parity: {exact_count} byte-exact, {help_count} help comparisons, {version_count} expected version changes, {len(differences)} unexpected differences")
         for item in differences[:30]:
             print(repr(item))
         if differences:

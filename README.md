@@ -252,7 +252,7 @@ checks archive inventory, package identity, architecture, digest, and the exact
 `-v`/`--version` executable identities. Private-prefix qualification:
 
 ```sh
-./install --promote-artifact /private/stage/zig-audit-0.4.2-x86_64-linux.tar.xz \
+./install --promote-artifact /private/stage/zig-audit-0.4.3-x86_64-linux.tar.xz \
   --revision EXACT_40_CHARACTER_GIT_SHA \
   --sha256 EXACT_64_CHARACTER_ARCHIVE_SHA256 \
   --size EXACT_BYTE_COUNT \
@@ -269,7 +269,7 @@ that *existing* executable:
 ```sh
 ./install --status --prefix "$HOME/.local"
 # Review adoption_required and observed_sha256 against the existing trusted command.
-./install --promote-artifact /private/stage/zig-audit-0.4.2-x86_64-linux.tar.xz \
+./install --promote-artifact /private/stage/zig-audit-0.4.3-x86_64-linux.tar.xz \
   --revision EXACT_40_CHARACTER_GIT_SHA \
   --sha256 EXACT_64_CHARACTER_ARCHIVE_SHA256 \
   --size EXACT_BYTE_COUNT \
@@ -288,7 +288,7 @@ or cleanup fails after the PATH switch. It is removed on completion, not
 retained as release history. Rollback and roll-forward swap the one previous
 binary with current. No rollback generations accumulate.
 
-**The live Fleet command remains 0.4.1 until Captain approves promotion.**
+**Installed commands remain at their independently verified current revision until Captain approves promotion.**
 Testing a private prefix, or building a cross artifact, never constitutes
 approval to alter the installed PATH entry.
 
@@ -309,7 +309,9 @@ zig build
 A pre-migration source-built binary can be compared against a candidate using
 `python3 -B tests/parity.py BASELINE CANDIDATE`. It uses isolated Git/source
 fixtures and compares status and machine output byte-for-byte; generated
-help is compared by successful help selection, not old formatting bytes.
+help is compared by successful help selection, not old formatting bytes. For an
+intentional release version increment, add `--version-change 0.4.2 0.4.3`;
+only the exact version field in successful version receipts may differ.
 
 ## Design boundary
 

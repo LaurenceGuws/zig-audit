@@ -117,7 +117,7 @@ const Project = struct {
     root_path: []const u8,
 };
 
-const version = "0.4.2";
+const version = "0.4.3";
 const stable_ruleset: u32 = 3;
 const current_config_schema: u32 = 2;
 const legacy_config_schema: u32 = 1;
