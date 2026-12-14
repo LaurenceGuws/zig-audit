@@ -1,6 +1,8 @@
 //! Implements the zig-audit CLI and tokenizer-based Zig source policy checker.
 
 const std = @import("std");
+const cli = @import("cli");
+const grammar = @import("cli.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -119,42 +121,9 @@ const version = "0.4.2";
 const stable_ruleset: u32 = 3;
 const current_config_schema: u32 = 2;
 const legacy_config_schema: u32 = 1;
-const default_config_path = ".zig-audit.json";
-
-const CheckOptions = struct {
-    config_path: []const u8 = default_config_path,
-    verbose: bool = false,
-};
-
-const AcceptOptions = struct {
-    config_path: []const u8 = default_config_path,
-};
-
-const HelpTopic = enum {
-    root,
-    check,
-    scan,
-    accept,
-    version,
-};
-
-const Command = union(enum) {
-    help: HelpTopic,
-    version,
-    scan: []const []const u8,
-    check: CheckOptions,
-    accept: AcceptOptions,
-};
-
-const CliFailure = struct {
-    message: []const u8,
-    argument: ?[]const u8 = null,
-};
-
-const ParseResult = union(enum) {
-    command: Command,
-    failure: CliFailure,
-};
+const CheckOptions = grammar.CheckOptions;
+const Command = grammar.Command;
+const CliFailure = grammar.CliFailure;
 
 const CheckSummary = struct {
     acknowledged: usize = 0,
@@ -168,7 +137,25 @@ pub fn main(init: std.process.Init) void {
         std.process.exit(2);
     };
 
-    const parsed = parseCommand(if (args.len > 1) args[1..] else &.{});
+    const input = if (args.len > 1) args[1..] else &.{};
+    const scratch = init.arena.allocator().alloc(cli.Binding, input.len) catch |failure| {
+        emitFailure(init.io, failure);
+        std.process.exit(2);
+    };
+    if (input.len != 0 and (std.mem.eql(u8, input[0], cli.introspection.endpoint) or
+        std.mem.eql(u8, input[0], cli.shell.endpoint)))
+    {
+        if (std.mem.eql(u8, input[0], cli.introspection.endpoint) and input.len != 1) {
+            emitCliFailure(init.io, .{ .message = "grammar discovery takes no arguments", .argument = input[1] });
+            std.process.exit(2);
+        }
+        writeOffline(init, input, scratch) catch |failure| {
+            emitFailure(init.io, failure);
+            std.process.exit(2);
+        };
+        return;
+    }
+    const parsed = grammar.parseCommand(input, scratch);
     const command = switch (parsed) {
         .command => |value| value,
         .failure => |failure| {
@@ -246,119 +233,36 @@ fn emitPathFailure(io: std.Io, code: []const u8, message: []const u8, path: []co
     stderr.interface.flush() catch return;
 }
 
-fn parseCommand(args: []const []const u8) ParseResult {
-    if (args.len == 0) return .{ .command = .{ .help = .root } };
-
-    const first = args[0];
-    if (std.mem.eql(u8, first, "-h") or std.mem.eql(u8, first, "--help")) {
-        if (args.len != 1) return usage("global help takes no arguments", args[1]);
-        return .{ .command = .{ .help = .root } };
-    }
-    if (std.mem.eql(u8, first, "help")) {
-        if (args.len == 1) return .{ .command = .{ .help = .root } };
-        if (args.len != 2) return usage("help accepts at most one command name", args[2]);
-        const topic = helpTopic(args[1]) orelse return usage("unknown help topic", args[1]);
-        return .{ .command = .{ .help = topic } };
-    }
-    if (std.mem.eql(u8, first, "version") or
-        std.mem.eql(u8, first, "--version") or
-        std.mem.eql(u8, first, "-v"))
-    {
-        if (args.len == 2 and (std.mem.eql(u8, args[1], "-h") or std.mem.eql(u8, args[1], "--help")))
-            return .{ .command = .{ .help = .version } };
-        if (args.len != 1) return usage("version takes no arguments", args[1]);
-        return .{ .command = .version };
-    }
-    if (std.mem.eql(u8, first, "check")) return parseCheckCommand(args[1..]);
-    if (std.mem.eql(u8, first, "scan")) return parseScanCommand(args[1..]);
-    if (std.mem.eql(u8, first, "accept")) return parseAcceptCommand(args[1..]);
-    if (std.mem.startsWith(u8, first, "-")) return usage("unknown global option", first);
-    return usage("unknown command", first);
-}
-
-fn usage(message: []const u8, argument: []const u8) ParseResult {
-    return .{ .failure = .{ .message = message, .argument = argument } };
-}
-
-fn helpTopic(name: []const u8) ?HelpTopic {
-    if (std.mem.eql(u8, name, "check")) return .check;
-    if (std.mem.eql(u8, name, "scan")) return .scan;
-    if (std.mem.eql(u8, name, "accept")) return .accept;
-    if (std.mem.eql(u8, name, "version")) return .version;
-    return null;
-}
-
-fn parseCheckCommand(args: []const []const u8) ParseResult {
-    if (args.len == 1 and (std.mem.eql(u8, args[0], "-h") or std.mem.eql(u8, args[0], "--help")))
-        return .{ .command = .{ .help = .check } };
-
-    var options = CheckOptions{};
-    var config_seen = false;
-    var index: usize = 0;
-    while (index < args.len) : (index += 1) {
-        const arg = args[index];
-        if (std.mem.eql(u8, arg, "-v") or std.mem.eql(u8, arg, "--verbose")) {
-            if (options.verbose) return usage("verbose option specified more than once", arg);
-            options.verbose = true;
-            continue;
+fn writeOffline(init: std.process.Init, args: []const []const u8, scratch: []cli.Binding) !void {
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    if (std.mem.eql(u8, args[0], cli.introspection.endpoint)) {
+        try grammar.G.writeSchema(&grammar.root, grammar.limits, &stdout.interface);
+    } else {
+        if (args.len < 2) return error.InvalidCompletionRequest;
+        var candidates: [cli.shell.max_records]cli.Candidate = undefined;
+        const result = grammar.G.complete(&grammar.root, args[1 .. args.len - 1], args[args.len - 1], scratch, &candidates, grammar.limits);
+        switch (result) {
+            .failure => return error.InvalidCompletionRequest,
+            .suggestions => |suggestions| {
+                var records: cli.shell.Records = .{ .writer = &stdout.interface };
+                for (suggestions.candidates) |candidate| try records.writeStatic(candidate);
+            },
         }
-        if (std.mem.eql(u8, arg, "--config")) {
-            if (config_seen) return usage("config option specified more than once", arg);
-            if (index + 1 >= args.len) return usage("--config requires a path", arg);
-            index += 1;
-            options.config_path = args[index];
-            config_seen = true;
-            continue;
-        }
-        return usage("unknown check option or positional argument", arg);
     }
-    return .{ .command = .{ .check = options } };
-}
-
-fn parseAcceptCommand(args: []const []const u8) ParseResult {
-    if (args.len == 1 and (std.mem.eql(u8, args[0], "-h") or std.mem.eql(u8, args[0], "--help")))
-        return .{ .command = .{ .help = .accept } };
-
-    var options = AcceptOptions{};
-    var config_seen = false;
-    var index: usize = 0;
-    while (index < args.len) : (index += 1) {
-        const arg = args[index];
-        if (std.mem.eql(u8, arg, "--config")) {
-            if (config_seen) return usage("config option specified more than once", arg);
-            if (index + 1 >= args.len) return usage("--config requires a path", arg);
-            index += 1;
-            options.config_path = args[index];
-            config_seen = true;
-            continue;
-        }
-        return usage("unknown accept option or positional argument", arg);
-    }
-    return .{ .command = .{ .accept = options } };
-}
-
-fn parseScanCommand(args: []const []const u8) ParseResult {
-    if (args.len == 1 and (std.mem.eql(u8, args[0], "-h") or std.mem.eql(u8, args[0], "--help")))
-        return .{ .command = .{ .help = .scan } };
-
-    if (args.len == 0) return usage("scan requires at least one Zig file or directory", "scan");
-    if (std.mem.eql(u8, args[0], "--")) {
-        if (args.len == 1) return usage("scan requires at least one Zig file or directory", "scan");
-        return .{ .command = .{ .scan = args[1..] } };
-    }
-    for (args) |arg| {
-        if (std.mem.eql(u8, arg, "--"))
-            return usage("place '--' immediately after scan when using dash-prefixed paths", arg);
-        if (std.mem.startsWith(u8, arg, "-"))
-            return usage("scan paths beginning with '-' require '--'", arg);
-    }
-    return .{ .command = .{ .scan = args } };
+    try stdout.interface.flush();
 }
 
 fn dispatch(init: std.process.Init, command: Command) !void {
     switch (command) {
-        .help => |topic| try writeHelp(init.io, topic),
+        .help => |scope| try writeHelp(init, scope),
         .version => try writeVersion(init.io),
+        .completion => |shell| {
+            var bytes: [4096]u8 = undefined;
+            var stdout = std.Io.File.stdout().writerStreaming(init.io, &bytes);
+            try grammar.writeShell(shell, &stdout.interface);
+            try stdout.interface.flush();
+        },
         .scan => |paths| {
             const findings = try scanPaths(init, paths);
             try writeFindings(init.io, findings);
@@ -432,80 +336,15 @@ fn writeVersion(io: std.Io) !void {
     try stdout.interface.flush();
 }
 
-fn writeHelp(io: std.Io, topic: HelpTopic) !void {
-    const text = switch (topic) {
-        .root =>
-        \\zig-audit - tokenizer-based Zig source policy checker
-        \\
-        \\Usage:
-        \\  zig-audit check [--config PATH] [-v|--verbose]
-        \\  zig-audit scan [--] PATH...
-        \\  zig-audit accept [--config PATH]
-        \\  zig-audit version
-        \\  zig-audit help [COMMAND]
-        \\
-        \\Global options:
-        \\  -h, --help       Show help.
-        \\  -v, --version    Emit machine-readable version information.
-        \\
-        \\Exit status:
-        \\  0  Command completed successfully; check is clean.
-        \\  1  Source policy check failed.
-        \\  2  Usage, configuration, I/O, or tool failure.
-        \\
-        \\Run `zig-audit help COMMAND` for command-specific help.
-        \\
-        ,
-        .check =>
-        \\Usage: zig-audit check [--config PATH] [-v|--verbose]
-        \\
-        \\Audit the Git-owned Zig sources selected by project configuration.
-        \\The config file's parent directory is the project root. Git discovery,
-        \\source reads, include/exclude roots, and legacy baseline paths are all
-        \\resolved relative to that root, not the caller's working directory.
-        \\
-        \\Options:
-        \\  --config PATH    Project config. Default: .zig-audit.json
-        \\  -v, --verbose    Emit accepted acknowledgement records before summary.
-        \\  -h, --help       Show this help.
-        \\
-        \\Output is newline-delimited JSON on stdout. Tool errors are JSON on stderr.
-        \\
-        ,
-        .scan =>
-        \\Usage: zig-audit scan [--] PATH...
-        \\
-        \\Explore Zig files or directories without project-policy enforcement.
-        \\Paths are interpreted relative to the caller's working directory.
-        \\Use `--` immediately after `scan` for a path beginning with '-'.
-        \\
-        \\Output is one zig-audit.scan/v1 JSON record per finding on stdout.
-        \\
-        ,
-        .accept =>
-        \\Usage: zig-audit accept [--config PATH]
-        \\
-        \\Legacy schema-1 migration command. It rewrites the configured reviewed
-        \\baseline atomically. Schema 2 uses source-local acknowledgements and rejects
-        \\this command.
-        \\
-        \\Options:
-        \\  --config PATH    Project config. Default: .zig-audit.json
-        \\  -h, --help       Show this help.
-        \\
-        ,
-        .version =>
-        \\Usage: zig-audit version
-        \\       zig-audit --version
-        \\       zig-audit -v
-        \\
-        \\Emit zig-audit.version/v1 JSON with checker version and stable ruleset.
-        \\
-        ,
-    };
+fn writeHelp(init: std.process.Init, scope: grammar.G.Scope) !void {
     var buffer: [4096]u8 = undefined;
-    var stdout = std.Io.File.stdout().writerStreaming(io, &buffer);
-    try stdout.interface.writeAll(text);
+    const file = std.Io.File.stdout();
+    var stdout = file.writerStreaming(init.io, &buffer);
+    try grammar.G.writeHelp(scope, &stdout.interface, try cli.fileStyle(file, init.io, init.environ_map));
+    if (scope.len == 1) {
+        try stdout.interface.writeAll("\nExit status:\n  0  Command completed successfully; check is clean.\n  1  Source policy check failed.\n  2  Usage, configuration, I/O, or tool failure.\n");
+    }
+    try stdout.interface.writeAll("\nCommand data and policy findings use JSON/JSONL on stdout. Tool errors use JSON on stderr.\n");
     try stdout.interface.flush();
 }
 
@@ -1782,10 +1621,11 @@ test "unknown acknowledgement rule is rejected" {
 }
 
 test "command grammar separates global version from check verbosity" {
-    const root = parseCommand(&.{});
+    var scratch: [16]cli.Binding = undefined;
+    const root = grammar.parseCommand(&.{}, &scratch);
     switch (root) {
         .command => |command| switch (command) {
-            .help => |topic| try std.testing.expectEqual(HelpTopic.root, topic),
+            .help => |scope| try std.testing.expectEqualStrings("zig-audit", scope.current().name),
             else => return error.TestUnexpectedResult,
         },
         .failure => return error.TestUnexpectedResult,
@@ -1796,7 +1636,7 @@ test "command grammar separates global version from check verbosity" {
         &.{"--version"},
         &.{"-v"},
     }) |argv| {
-        switch (parseCommand(argv)) {
+        switch (grammar.parseCommand(argv, &scratch)) {
             .command => |command| switch (command) {
                 .version => {},
                 else => return error.TestUnexpectedResult,
@@ -1805,7 +1645,7 @@ test "command grammar separates global version from check verbosity" {
         }
     }
 
-    switch (parseCommand(&.{ "check", "-v", "--config", "/repo/.zig-audit.json" })) {
+    switch (grammar.parseCommand(&.{ "check", "-v", "--config", "/repo/.zig-audit.json" }, &scratch)) {
         .command => |command| switch (command) {
             .check => |options| {
                 try std.testing.expect(options.verbose);
@@ -1816,7 +1656,7 @@ test "command grammar separates global version from check verbosity" {
         .failure => return error.TestUnexpectedResult,
     }
 
-    switch (parseCommand(&.{"chek"})) {
+    switch (grammar.parseCommand(&.{"chek"}, &scratch)) {
         .failure => |failure| {
             try std.testing.expectEqualStrings("unknown command", failure.message);
             try std.testing.expectEqualStrings("chek", failure.argument.?);
@@ -1824,7 +1664,7 @@ test "command grammar separates global version from check verbosity" {
         .command => return error.TestUnexpectedResult,
     }
 
-    switch (parseCommand(&.{ "scan", "--", "-generated.zig" })) {
+    switch (grammar.parseCommand(&.{ "scan", "--", "-generated.zig" }, &scratch)) {
         .command => |command| switch (command) {
             .scan => |paths| {
                 try std.testing.expectEqual(@as(usize, 1), paths.len);

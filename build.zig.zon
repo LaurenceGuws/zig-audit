@@ -3,6 +3,6 @@
     .version = "0.4.2",
     .fingerprint = 0xabd3265873bcd04d,
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{},
+    .dependencies = .{ .cli_mod = .{ .url = "git+https://github.com/LaurenceGuws/cli-mod.git#5c09712d7f9f67bedcb6d6ecd1ae28d496710702", .hash = "cli_mod-0.0.0-Bw2t-u2HBgBxPjl0wrAZn6gfcFt9RbAVI6eBf3mE5KrG" } },
     .paths = .{ ".zig-audit.json", "AGENTS.md", "LICENSE", "README.md", "build.zig", "build.zig.zon", ".zigversion", "docs", "install", "src", "tools", "tests" },
 }

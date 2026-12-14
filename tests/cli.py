@@ -102,6 +102,55 @@ def main() -> None:
         one_error(run(executable, ["check", "--bogus"], cwd=REPO, expected=2), "Usage")
         one_error(run(executable, ["check", ".zig-audit.json"], cwd=REPO, expected=2), "Usage")
 
+        # Discovery and completion are offline even without a project config.
+        described = run(executable, ["__cli_describe_v1"], cwd=scratch, expected=0)
+        assert described.stderr == "" and described.stdout.endswith("\n")
+        schema = json.loads(described.stdout)
+        assert schema["schema"] == "cli-mod/grammar/v1"
+        assert schema["syntax"]["version_options"] == ["-v", "--version"]
+        commands = {tuple(node["path"]): node for node in schema["commands"]}
+        check_node = commands[("zig-audit", "check")]
+        assert check_node["help_standalone"] is True
+        assert check_node["delimiter_policy"] == "forbidden"
+        config = next(option for option in check_node["options"] if option["name"] == "config")
+        assert config["value_syntax"] == "next_literal"
+        assert config["default_value"] == ".zig-audit.json"
+        assert commands[("zig-audit", "scan")]["delimiter_policy"] == "leading"
+        shell_choices = commands[("zig-audit", "completion")]["arguments"][0]["choices"]
+        assert [choice["value"] for choice in shell_choices] == ["bash", "fish", "zsh", "nu", "pwsh"]
+        assert run(executable, ["__cli_describe_v1"], cwd=REPO, expected=0).stdout == described.stdout
+        one_error(run(executable, ["__cli_describe_v1", "extra"], cwd=scratch, expected=2), "Usage")
+
+        for args, expected in (
+            (["ch"], ["check"]),
+            (["-v"], ["-v"]),
+            (["check", "-v"], ["-v"]),
+            (["check", "-v", "-"], ["--config"]),
+            (["check", "--config="], []),
+            (["check", "--config", "-"], []),
+            (["scan", "path", "-"], []),
+            (["scan", "--", "-"], []),
+            (["completion", ""], ["--help", "-h", "bash", "fish", "zsh", "nu", "pwsh"]),
+            (["completion", "p"], ["pwsh"]),
+        ):
+            response = run(executable, ["__cli_complete_v1", *args], cwd=scratch, expected=0)
+            assert response.stderr == ""
+            assert [line.split("\t", 1)[0] for line in response.stdout.splitlines()] == expected, (args, response.stdout)
+        one_error(run(executable, ["__cli_complete_v1"], cwd=scratch, expected=2), "InvalidCompletionRequest")
+        one_error(run(executable, ["__cli_complete_v1", "check", "--bogus", ""], cwd=scratch, expected=2), "InvalidCompletionRequest")
+        registrations = {
+            "bash": "complete -o noquote -o nosort -F _cli_mod_complete_v1 -- zig-audit",
+            "fish": "complete -c zig-audit",
+            "zsh": "compdef '_cli_mod_zsh_complete_v1 zig-audit' zig-audit",
+            "nu": 'def "cli-mod complete zig-audit"',
+            "pwsh": "Register-ArgumentCompleter -Native -CommandName 'zig-audit'",
+        }
+        for shell, registration in registrations.items():
+            generated = run(executable, ["completion", shell], cwd=scratch, expected=0)
+            assert generated.stderr == "" and registration in generated.stdout
+            assert "__cli_complete_v1" in generated.stdout
+        one_error(run(executable, ["completion", "sh"], cwd=scratch, expected=2), "Usage")
+
         scan_file = scratch / "scan.zig"
         scan_file.write_text("_ = value;\n")
         scan = run(executable, ["scan", str(scan_file)], cwd=REPO, expected=0)
@@ -166,6 +215,25 @@ def main() -> None:
         assert failing_docs[0]["rule"] == "discard"
         assert failing_docs[0]["line"] == 1
         assert failing_docs[-1]["result"] == "fail"
+
+        # Literal config paths, strict delimiter placement, and malformed duplicate
+        # option precedence are historical compatibility boundaries.
+        for name in ("--help", "--", "-v"):
+            literal_config = clean_root / name
+            literal_config.write_text(clean_config.read_text())
+            literal = run(executable, ["check", "--config", name], cwd=clean_root, expected=0)
+            assert literal.stdout == clean.stdout and literal.stderr == ""
+        for args, message, offending in (
+            (["check", "-v", "-v=x"], "unknown check option or positional argument", "-v=x"),
+            (["check", "--config", "cfg", "--config=cfg"], "unknown check option or positional argument", "--config=cfg"),
+            (["scan", "path", "--"], "place '--' immediately after scan when using dash-prefixed paths", "--"),
+            (["scan", "-"], "scan paths beginning with '-' require '--'", "-"),
+        ):
+            failure = one_error(run(executable, args, cwd=scratch, expected=2), "Usage")
+            assert failure["message"] == message and failure["argument"] == offending
+        clean_path = str(clean_root / "src/main.zig")
+        many = run(executable, ["scan", *([clean_path] * 300)], cwd=scratch, expected=0)
+        assert many.stdout == many.stderr == ""
 
         # The explicit config owns project scope. Running from a different clean Git
         # repository must still audit the failing project's source.

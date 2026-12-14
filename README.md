@@ -51,6 +51,42 @@ Root and command-specific help are ordinary text:
 The command grammar is explicit. Unknown commands do not fall back to scanning
 paths, and project config is only accepted through `--config PATH`.
 
+### Generated completion and discovery
+
+The CLI grammar in `src/cli.zig` is shared by admission, help, static completion,
+and machine discovery through the pinned cli-mod package. Existing command
+spellings, strict scan delimiter placement and separate literal `--config PATH`
+admission are preserved. Audit output and exit classes remain product-owned.
+
+Generate native completion scripts explicitly:
+
+    zig-audit completion bash
+    zig-audit completion fish
+    zig-audit completion zsh
+    zig-audit completion nu
+    zig-audit completion pwsh
+
+Source the selected script in the relevant shell, following cli-mod's adapter
+contract. The scripts do not install themselves or change shell profiles.
+Nushell uses explicit dispatcher composition; Zsh requires compinit. The
+Nushell Unix adapter requires Bash. Completion currently supplies static grammar
+candidates only, not live filesystem path discovery. POSIX sh has no standardized
+programmable completion interface. The module's documented shell insertion
+boundaries continue to apply. Use a .ps1 filename for the PowerShell script.
+
+The optional `zig build native-completion-test` gate drives all five native
+shells in isolated PTYs against the actual checker executable. It requires
+the five shells, PSReadLine and Python 3; ordinary build/test gates do not.
+
+Software can read one offline grammar document:
+
+    zig-audit __cli_describe_v1
+
+The schema is `cli-mod/grammar/v1`, including the root version spellings,
+strict delimiter/help policies and literal-next option syntax. Completion
+adapters use the separate offline `__cli_complete_v1` endpoint. Neither endpoint
+loads project configuration, scans source, or runs an audit or migration.
+
 ### CLI contract
 
 `zig-audit` uses three exit classes:
@@ -242,6 +278,11 @@ binary with current. No rollback generations accumulate.
 Testing a private prefix, or building a cross artifact, never constitutes
 approval to alter the installed PATH entry.
 
+The CLI module is fetched by an exact Git revision and Zig content hash in
+`build.zig.zon`. The checker engine is still independent of that interface
+layer. The dependency is compiled into the regular executable; no shared
+library or runtime package installation is required.
+
 For normal source development:
 
 ```sh
@@ -250,6 +291,11 @@ zig build test
 zig build check
 zig build
 ```
+
+A pre-migration source-built binary can be compared against a candidate using
+`python3 -B tests/parity.py BASELINE CANDIDATE`. It uses isolated Git/source
+fixtures and compares status and machine output byte-for-byte; generated
+help is compared by successful help selection, not old formatting bytes.
 
 ## Design boundary
 

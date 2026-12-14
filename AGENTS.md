@@ -32,7 +32,11 @@ the architecture, style, or policy of consuming projects.
 
 ## Source bar
 
-Keep the implementation direct and dependency-free. Detection/acknowledgement changes
+Keep detection, acknowledgement, configuration and source discovery independent of
+CLI presentation. The one exact-revision/content-hash pinned cli-mod dependency
+owns argument admission, help, completion and grammar discovery only. Preserve
+product-owned JSON output, error identity and exit classes. No new runtime
+services or interpreter dependencies in the checker. Detection/acknowledgement changes
 need fixtures for positive cases, whitespace variation where relevant, comments and
 strings, wrong-rule markers, stale markers, duplicate findings, and malformed reasons.
 

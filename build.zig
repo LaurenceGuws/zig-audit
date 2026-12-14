@@ -26,11 +26,13 @@ pub fn build(b: *std.Build) void {
     const strip = b.option(bool, "strip", "Strip executable debug information") orelse false;
     const self_hosted = target.result.cpu.arch == .x86_64;
 
+    const cli = b.dependency("cli_mod", .{ .target = target, .optimize = optimize }).module("cli");
     const module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .imports = &.{.{ .name = "cli", .module = cli }},
     });
     const executable = b.addExecutable(.{
         .name = "zig-audit",
@@ -45,6 +47,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
+            .imports = &.{.{ .name = "cli", .module = cli }},
         }),
         .use_llvm = !self_hosted,
         .use_lld = !self_hosted,
@@ -60,6 +63,12 @@ pub fn build(b: *std.Build) void {
     const install_contract = b.addSystemCommand(&.{"python3"});
     install_contract.addFileArg(b.path("tests/install.py"));
     install_contract.setName("zig-audit package/install lifecycle");
+
+    const native_completion = b.addSystemCommand(&.{ "python3", "-B" });
+    native_completion.addFileArg(b.path("tests/native_completion.py"));
+    native_completion.addArtifactArg(executable);
+    native_completion.setCwd(b.path("."));
+    b.step("native-completion-test", "Qualify generated registration in five installed native shells").dependOn(&native_completion.step);
 
     const check = b.step("check", "Compile, test, and audit zig-audit");
     check.dependOn(&executable.step);
