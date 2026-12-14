@@ -184,3 +184,25 @@ pub fn writeShell(shell: Shell, writer: *std.Io.Writer) !void {
         .pwsh => try cli.shell.writePwsh(root.name, writer),
     }
 }
+
+/// Resolve only the product's admitted path requests, without loading config
+/// or scanning source. The caller stages and publishes the complete response.
+pub fn completePaths(init: std.process.Init, scope: G.Scope, request: G.ValueRequest, records: *cli.shell.Records) !void {
+    const options: cli.paths.Options = switch (request.source) {
+        .option => |option| if (equal(option.name, "config"))
+            .{ .include_hidden = true, .follow_symlinks = true }
+        else
+            return,
+        .argument => if (scope.current().action == .scan)
+            .{ .file_suffix = ".zig" }
+        else
+            return,
+    };
+    var matches: [cli.shell.max_records]cli.paths.Match = undefined;
+    const storage = try init.arena.allocator().alloc(u8, cli.shell.max_bytes);
+    const paths = try cli.paths.collect(init.io, .cwd(), request.prefix, &matches, storage, options);
+    for (paths) |path| {
+        if (!request.accepts(scope, path.value)) continue;
+        try records.writeAttached(request.attachment, path.value, if (path.directory) "Directory" else if (options.file_suffix != null) "Zig source file" else "File");
+    }
+}

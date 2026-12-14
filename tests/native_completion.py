@@ -21,6 +21,8 @@ PROMPT = b"ZA_PRODUCT_PROMPT> "
 VERSION = b'{"schema":"zig-audit.version/v1",'
 SUMMARY = b'{"schema":"zig-audit.check/v1","type":"summary",'
 ACK = b'{"schema":"zig-audit.check/v1","type":"acknowledgement",'
+FINDING = b'{"schema":"zig-audit.scan/v1",'
+BUFFER = b"ZA_BUFFER:"
 
 
 def read_until(fd, marker, timeout=10):
@@ -86,6 +88,9 @@ def shell_config(name, script, env, directory):
             "Set-PSReadLineOption -HistorySaveStyle SaveNothing -PredictionSource None "
             "-EditMode Emacs -BellStyle None -HistorySavePath '" + str(directory / "pwsh-history") + "'; "
             "Set-PSReadLineKeyHandler -Key Tab -Function Complete; "
+            "Set-PSReadLineKeyHandler -Chord Ctrl+g -ScriptBlock { $line=''; $cursor=0; "
+            "[Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line,[ref]$cursor); "
+            "[Console]::WriteLine(); [Console]::WriteLine('ZA_BUFFER:' + $line) }; "
             "function prompt { 'ZA_PRODUCT_PROMPT> ' }"
         )
         return ["-NoLogo", "-NoProfile", "-NoExit", "-Command", init], None
@@ -119,15 +124,30 @@ def smoke(name, root, directory):
         if setup:
             os.write(fd, (setup + "\r").encode())
             read_until(fd, PROMPT)
-        for line, marker in ((b"zig-audit vers", VERSION), (b"zig-audit check --verb", SUMMARY)):
+        cases = (
+            ("zig-audit vers", "version", VERSION, None),
+            ("zig-audit check --verb", "--verbose", SUMMARY, "verbose"),
+            ("zig-audit scan samples/space", "samples/space name.zig", FINDING, "samples/space name.zig"),
+            ("zig-audit scan -- '-da" if name == "pwsh" else "zig-audit scan -- -da", "-dash.zig", FINDING, "-dash.zig"),
+            ("zig-audit scan ./-da", "./-dash.zig", FINDING, "./-dash.zig"),
+            ("zig-audit scan samples/ne", "samples/nested/", FINDING, "samples/nested/child.zig"),
+            ("zig-audit check --config configs/selected", "configs/selected config.json", SUMMARY, "nested"),
+        )
+        for line, replacement, marker, expected in cases:
             if name == "nu":
-                # Reedline processes terminal queries during completion. Wait
-                # for the actual inserted text before sending Enter.
-                os.write(fd, line + b"\t")
-                read_until(fd, b"zig-audit version" if marker == VERSION else b"zig-audit check --verbose")
+                os.write(fd, line.encode() + b"\t")
+                read_until(fd, replacement.encode())
+                os.write(fd, b"\r")
+            elif name == "pwsh":
+                os.write(fd, line.encode() + b"\t\x07")
+                output = read_until(fd, BUFFER)
+                tail = output.split(BUFFER, 1)[1]
+                if b"\n" not in tail:
+                    tail += read_until(fd, b"\n")
+                assert replacement.encode() in tail.splitlines()[0], (line, tail)
                 os.write(fd, b"\r")
             else:
-                os.write(fd, line + b"\t\r")
+                os.write(fd, line.encode() + b"\t\r")
             output = read_until(fd, marker)
             tail = output.split(marker, 1)[1]
             if PROMPT not in tail:
@@ -136,10 +156,14 @@ def smoke(name, root, directory):
             document = json.loads(marker + raw)
             if marker == VERSION:
                 assert document["stable_ruleset"] == 3, document
-            else:
+            elif marker == FINDING:
+                assert document["path"] == expected and document["kind"] == "discard", document
+            elif expected == "verbose":
                 assert ACK in output, output
                 assert document["result"] == "pass" and document["acknowledged"] == 1, document
-        print(f"{name}: 2/2 native product completions PASS", flush=True)
+            else:
+                assert document["result"] == "pass" and document["acknowledged"] == 0 and document["files_checked"] == 2, document
+        print(f"{name}: {len(cases)}/{len(cases)} native product completions PASS", flush=True)
     finally:
         try:
             os.kill(pid, signal.SIGHUP)
@@ -166,9 +190,21 @@ def main():
         (root / ".zig-audit.json").write_text(json.dumps({
             "schema": 2, "source": "git", "minimum_ruleset": 3, "include": ["src"],
         }))
+        samples = root / "samples"
+        (samples / "nested").mkdir(parents=True)
+        (samples / "space name.zig").write_text("_ = value;\n")
+        (samples / "nested/child.zig").write_text("_ = child;\n")
+        (root / "-dash.zig").write_text("_ = dash;\n")
+        configs = root / "configs"
+        (configs / "src").mkdir(parents=True)
+        (configs / "src/one.zig").write_text("const one = 1;\n")
+        (configs / "src/two.zig").write_text("const two = 2;\n")
+        (configs / "selected config.json").write_text(json.dumps({
+            "schema": 2, "source": "git", "minimum_ruleset": 3, "include": ["src"],
+        }))
         for name in ("bash", "fish", "zsh", "nu", "pwsh"):
             smoke(name, root, directory / name)
-        print("Native product completion: 10/10 PASS")
+        print("Native product completion: 35/35 PASS")
 
 
 if __name__ == "__main__":

@@ -245,8 +245,15 @@ fn writeOffline(init: std.process.Init, args: []const []const u8, scratch: []cli
         switch (result) {
             .failure => return error.InvalidCompletionRequest,
             .suggestions => |suggestions| {
-                var records: cli.shell.Records = .{ .writer = &stdout.interface };
+                // Stage the whole bounded response before publishing any bytes.
+                const bytes = try init.arena.allocator().alloc(u8, cli.shell.max_bytes);
+                var writer = std.Io.Writer.fixed(bytes);
+                var records: cli.shell.Records = .{ .writer = &writer };
                 for (suggestions.candidates) |candidate| try records.writeStatic(candidate);
+                if (suggestions.value) |request| {
+                    try grammar.completePaths(init, suggestions.scope, request, &records);
+                }
+                try stdout.interface.writeAll(writer.buffered());
             },
         }
     }

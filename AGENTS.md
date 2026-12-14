@@ -36,7 +36,12 @@ Keep detection, acknowledgement, configuration and source discovery independent 
 CLI presentation. The one exact-revision/content-hash pinned cli-mod dependency
 owns argument admission, help, completion and grammar discovery only. Preserve
 product-owned JSON output, error identity and exit classes. No new runtime
-services or interpreter dependencies in the checker. Detection/acknowledgement changes
+services or interpreter dependencies in the checker. Optimized releases use LLVM
+and default to stripping; the x86_64 Linux ReleaseSafe stripped check
+enforces a 768 KiB executable budget. Preserve baseline CPU portability.
+Completion may list one explicitly requested directory using the pinned
+shared provider; it must not read config/source contents or publish
+partial over-budget responses. Detection/acknowledgement changes
 need fixtures for positive cases, whitespace variation where relevant, comments and
 strings, wrong-rule markers, stale markers, duplicate findings, and malformed reasons.
 

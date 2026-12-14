@@ -53,7 +53,7 @@ paths, and project config is only accepted through `--config PATH`.
 
 ### Generated completion and discovery
 
-The CLI grammar in `src/cli.zig` is shared by admission, help, static completion,
+The CLI grammar in `src/cli.zig` is shared by admission, help, completion,
 and machine discovery through the pinned cli-mod package. Existing command
 spellings, strict scan delimiter placement and separate literal `--config PATH`
 admission are preserved. Audit output and exit classes remain product-owned.
@@ -69,10 +69,19 @@ Generate native completion scripts explicitly:
 Source the selected script in the relevant shell, following cli-mod's adapter
 contract. The scripts do not install themselves or change shell profiles.
 Nushell uses explicit dispatcher composition; Zsh requires compinit. The
-Nushell Unix adapter requires Bash. Completion currently supplies static grammar
-candidates only, not live filesystem path discovery. POSIX sh has no standardized
+Nushell Unix adapter requires Bash. Completion supplies both static grammar
+candidates and live literal filesystem paths. For scan it suggests directories
+and ordinary .zig files; for --config it suggests directories and regular files
+(including hidden names and valid symlink targets). Scan hides dot-prefixed
+names until explicitly requested and omits symlink entries. Discovery lists
+only the typed parent directory, never reads file contents, and does not recurse.
+Oversized responses fail without publishing partial candidates. Directory
+candidates retain a trailing slash. POSIX sh has no standardized
 programmable completion interface. The module's documented shell insertion
-boundaries continue to apply. Use a .ps1 filename for the PowerShell script.
+boundaries continue to apply. Use a .ps1 filename for the PowerShell script. PowerShell does not dispatch
+a native completer for an unquoted dash-prefixed token after --; use an open
+single quote before the dash or the equivalent ./-path spelling. Both insertion
+routes are qualified. No global shell key binding is changed.
 
 The optional `zig build native-completion-test` gate drives all five native
 shells in isolated PTYs against the actual checker executable. It requires
@@ -86,6 +95,7 @@ The schema is `cli-mod/grammar/v1`, including the root version spellings,
 strict delimiter/help policies and literal-next option syntax. Completion
 adapters use the separate offline `__cli_complete_v1` endpoint. Neither endpoint
 loads project configuration, scans source, or runs an audit or migration.
+The completion endpoint may list the explicitly requested directory.
 
 ### CLI contract
 
@@ -209,7 +219,11 @@ at most one immediately preceding regular binary for rollback. There is no
 release-tree history, symlink activation, release-pm, or central release manager.
 
 Build with the official pinned Zig compiler. Release x86_64 builds use a
-baseline CPU profile, not the build machine's native ISA:
+baseline CPU profile, not the build machine's native ISA. Optimized builds use
+LLVM and are stripped by default; x86_64 Debug retains the self-hosted compiler.
+The x86_64 Linux stripped ReleaseSafe check enforces a 768 KiB file-size budget
+and absence of ELF symbol/debug sections. Explicit -Dstrip=false remains
+available for development:
 
 ```sh
 zig build -Doptimize=ReleaseSafe -Dcpu=baseline

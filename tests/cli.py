@@ -151,6 +151,47 @@ def main() -> None:
             assert "__cli_complete_v1" in generated.stdout
         one_error(run(executable, ["completion", "sh"], cwd=scratch, expected=2), "Usage")
 
+        # Real path discovery is separate from source scanning/config loading.
+        paths = scratch / "paths"
+        paths.mkdir()
+        for name in ("b.zig", "a space.zig", "日本語.zig", "-dash.zig", "notes.txt",
+                     ".hidden.zig", "bad\n.zig", "project config.json"):
+            (paths / name).write_text("not loaded by completion\n")
+        (paths / "nested").mkdir()
+        (paths / "nested" / "target.zig").write_text("_ = target;\n")
+        (paths / "link.zig").symlink_to("b.zig")
+        (paths / "dangling").symlink_to("absent")
+
+        def complete_paths(args):
+            result = run(executable, ["__cli_complete_v1", *args], cwd=paths, expected=0)
+            assert result.stderr == ""
+            return [line.split("\t", 1)[0] for line in result.stdout.splitlines()]
+
+        assert complete_paths(["scan", ""]) == [
+            "--help", "-h", "--", "a space.zig", "b.zig", "nested/", "日本語.zig",
+        ]
+        assert complete_paths(["scan", ".h"]) == [".hidden.zig"]
+        assert complete_paths(["scan", "./nested//t"]) == ["./nested//target.zig"]
+        assert complete_paths(["scan", "missing/"]) == []
+        assert complete_paths(["scan", "--", "-d"]) == ["-dash.zig"]
+        assert complete_paths(["scan", "-d"]) == []
+        assert complete_paths(["scan", str(paths / "nested" / "t")]) == [
+            str(paths / "nested" / "target.zig"),
+        ]
+        assert complete_paths(["check", "--config", "project"]) == ["project config.json"]
+        assert complete_paths(["accept", "--config", ".h"]) == [".hidden.zig"]
+        assert complete_paths(["check", "--config", "-d"]) == ["-dash.zig"]
+        assert complete_paths(["check", "--config", "li"]) == ["link.zig"]
+        assert complete_paths(["check", "--config", "dang"]) == []
+        assert "notes.txt" in complete_paths(["check", "--config", ""])
+        # A too-large response is a structured failure with no partial stdout.
+        crowded = paths / "crowded"
+        crowded.mkdir()
+        for i in range(257):
+            (crowded / f"{i:03}.zig").touch()
+        one_error(run(executable, ["__cli_complete_v1", "scan", "crowded/"],
+                      cwd=paths, expected=2), "PathMatchLimit")
+
         scan_file = scratch / "scan.zig"
         scan_file.write_text("_ = value;\n")
         scan = run(executable, ["scan", str(scan_file)], cwd=REPO, expected=0)

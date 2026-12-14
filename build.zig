@@ -23,8 +23,10 @@ pub fn build(b: *std.Build) void {
             @panic("zig-audit release requires baseline x86_64 CPU; use -Dcpu=baseline");
         }
     }
-    const strip = b.option(bool, "strip", "Strip executable debug information") orelse false;
-    const self_hosted = target.result.cpu.arch == .x86_64;
+    const strip = b.option(bool, "strip", "Strip executable debug information") orelse (optimize != .debug);
+    // Optimized LLVM builds produce compact portable release artifacts.
+    // Keep the fast self-hosted compiler for local x86_64 Debug builds.
+    const self_hosted = target.result.cpu.arch == .x86_64 and optimize == .debug;
 
     const cli = b.dependency("cli_mod", .{ .target = target, .optimize = optimize }).module("cli");
     const module = b.createModule(.{
@@ -75,6 +77,13 @@ pub fn build(b: *std.Build) void {
     check.dependOn(&run_tests.step);
     check.dependOn(&cli_contract.step);
     check.dependOn(&install_contract.step);
+    if (optimize == .safe and strip and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
+        const footprint = b.addSystemCommand(&.{ "python3", "-B" });
+        footprint.addFileArg(b.path("tests/release_footprint.py"));
+        footprint.addArtifactArg(executable);
+        footprint.setName("zig-audit portable release footprint");
+        check.dependOn(&footprint.step);
+    }
 
     const audit = b.addRunArtifact(executable);
     audit.addArg("check");
