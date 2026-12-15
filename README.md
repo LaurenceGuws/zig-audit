@@ -252,7 +252,7 @@ checks archive inventory, package identity, architecture, digest, and the exact
 `-v`/`--version` executable identities. Private-prefix qualification:
 
 ```sh
-./install --promote-artifact /private/stage/zig-audit-0.4.3-x86_64-linux.tar.xz \
+./install --promote-artifact /private/stage/zig-audit-0.4.4-x86_64-linux.tar.xz \
   --revision EXACT_40_CHARACTER_GIT_SHA \
   --sha256 EXACT_64_CHARACTER_ARCHIVE_SHA256 \
   --size EXACT_BYTE_COUNT \
@@ -269,7 +269,7 @@ that *existing* executable:
 ```sh
 ./install --status --prefix "$HOME/.local"
 # Review adoption_required and observed_sha256 against the existing trusted command.
-./install --promote-artifact /private/stage/zig-audit-0.4.3-x86_64-linux.tar.xz \
+./install --promote-artifact /private/stage/zig-audit-0.4.4-x86_64-linux.tar.xz \
   --revision EXACT_40_CHARACTER_GIT_SHA \
   --sha256 EXACT_64_CHARACTER_ARCHIVE_SHA256 \
   --size EXACT_BYTE_COUNT \
