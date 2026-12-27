@@ -26,6 +26,7 @@ const Kind = enum {
     runtime_safety_off,
     saturating_add_mul,
     unreachable_site,
+    vague_name,
 
     fn name(self: Kind) []const u8 {
         return switch (self) {
@@ -48,6 +49,7 @@ const Kind = enum {
             .runtime_safety_off => "runtime_safety_off",
             .saturating_add_mul => "saturating_add_mul",
             .unreachable_site => "unreachable",
+            .vague_name => "vague_name",
         };
     }
 
@@ -64,6 +66,7 @@ const Finding = struct {
     kind: Kind,
     line: []const u8,
     line_number: usize,
+    identifier: ?[]const u8 = null,
 };
 
 const Token = struct {
@@ -181,6 +184,7 @@ fn emitFailure(io: std.Io, failure: anyerror) void {
         error.CheckerRulesetTooOld => "checker stable ruleset is older than the project minimum; upgrade zig-audit",
         error.BaselineUnavailable => "legacy reviewed baseline is unavailable",
         error.LegacyBaselineRequired => "schema 1 requires a baseline path",
+        error.NamesRequireSchema2 => "name review requires schema 2 source acknowledgements",
         error.SourceAcknowledgementsRequired => "schema 2 uses source-local acknowledgements; accept is not available",
         error.SourceDiscoveryFailed => "configured source discovery failed",
         error.AuditFailed => "source acknowledgement check failed",
@@ -364,7 +368,7 @@ fn legacyBaselineKind(kind: Kind) bool {
 
 fn enforcedKind(kind: Kind) bool {
     return switch (kind) {
-        .debug_assert, .saturating_add_mul => false,
+        .debug_assert, .saturating_add_mul, .vague_name => false,
         else => true,
     };
 }
@@ -582,8 +586,11 @@ fn normalizeCensus(allocator: Allocator, bytes: []const u8) ![]u8 {
 
 fn checkProject(init: std.process.Init, options: CheckOptions) !void {
     const project = try loadProject(init, options.config_path);
-    if (project.config.schema == legacy_config_schema) return checkLegacyProject(init, project);
-    return checkAcknowledgedProject(init, project, options.verbose);
+    if (project.config.schema == legacy_config_schema) {
+        if (options.names) return error.NamesRequireSchema2;
+        return checkLegacyProject(init, project);
+    }
+    return checkAcknowledgedProject(init, project, options);
 }
 
 fn checkLegacyProject(init: std.process.Init, project: Project) !void {
@@ -623,7 +630,7 @@ fn acceptProject(init: std.process.Init, config_path: []const u8) !void {
     try writeAcceptResult(init.io, project);
 }
 
-fn checkAcknowledgedProject(init: std.process.Init, project: Project, verbose: bool) !void {
+fn checkAcknowledgedProject(init: std.process.Init, project: Project, options: CheckOptions) !void {
     const paths = try projectPaths(init, project);
     var stdout_buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &stdout_buffer);
@@ -647,7 +654,7 @@ fn checkAcknowledgedProject(init: std.process.Init, project: Project, verbose: b
         const source = try init.arena.allocator().dupeSentinel(u8, bytes, 0);
 
         var findings: std.ArrayList(Finding) = .empty;
-        try scanSource(init.arena.allocator(), path, source, &findings);
+        try scanSourceWithNames(init.arena.allocator(), path, source, &findings, options.names);
 
         const acknowledgements = try parseAcknowledgements(init.arena.allocator(), source);
         const matched = try init.arena.allocator().alloc(bool, findings.items.len);
@@ -656,88 +663,40 @@ fn checkAcknowledgedProject(init: std.process.Init, project: Project, verbose: b
         resolveAcknowledgements(findings.items, acknowledgements, matched, resolutions);
 
         for (acknowledgements, resolutions) |ack, resolution| {
-            switch (resolution) {
-                .acknowledged => {
-                    summary.acknowledged += 1;
-                    if (verbose) try writeCheckAcknowledgement(
-                        &stdout.interface,
-                        path,
-                        ack.target_line,
-                        ack.kind.?.name(),
-                        ack.reason,
-                    );
-                },
-                .unknown_kind => {
-                    failed = true;
-                    try writeCheckFinding(
-                        &stdout.interface,
-                        path,
-                        ack.marker_line,
-                        ack.kind_text,
-                        "acknowledgement names an unknown rule",
-                        null,
-                    );
-                },
-                .missing_reason => {
-                    failed = true;
-                    try writeCheckFinding(
-                        &stdout.interface,
-                        path,
-                        ack.marker_line,
-                        ack.kind_text,
-                        "acknowledgement requires an adjacent // reason: line",
-                        null,
-                    );
-                },
-                .empty_reason => {
-                    failed = true;
-                    try writeCheckFinding(
-                        &stdout.interface,
-                        path,
-                        ack.marker_line,
-                        ack.kind_text,
-                        "acknowledgement reason is empty",
-                        null,
-                    );
-                },
-                .wrong_rule => {
-                    failed = true;
-                    try writeCheckFinding(
-                        &stdout.interface,
-                        path,
-                        ack.marker_line,
-                        ack.kind_text,
-                        "acknowledgement names the wrong rule for its target source line",
-                        null,
-                    );
-                },
-                .stale => {
-                    failed = true;
-                    try writeCheckFinding(
-                        &stdout.interface,
-                        path,
-                        ack.marker_line,
-                        ack.kind_text,
-                        "stale acknowledgement has no matching finding on its target source line",
-                        null,
-                    );
-                },
-                .not_acknowledgeable => {
-                    failed = true;
-                    try writeCheckFinding(
-                        &stdout.interface,
-                        path,
-                        ack.marker_line,
-                        ack.kind_text,
-                        "this rule cannot be acknowledged; add /// documentation",
-                        null,
-                    );
-                },
+            const advisory = ack.kind == .vague_name;
+            if (advisory and !options.names) continue;
+            if (resolution == .acknowledged) {
+                if (!advisory) summary.acknowledged += 1;
+                if (options.verbose) try writeCheckAcknowledgement(
+                    &stdout.interface,
+                    path,
+                    ack.target_line,
+                    ack.kind.?.name(),
+                    ack.reason,
+                    advisory,
+                );
+                continue;
             }
+            const message = switch (resolution) {
+                .acknowledged => continue,
+                .unknown_kind => "acknowledgement names an unknown rule",
+                .missing_reason => "acknowledgement requires an adjacent // reason: line",
+                .empty_reason => "acknowledgement reason is empty",
+                .wrong_rule => "acknowledgement names the wrong rule for its target source line",
+                .stale => "stale acknowledgement has no matching finding on its target source line",
+                .not_acknowledgeable => "this rule cannot be acknowledged; add /// documentation",
+            };
+            failed = failed or !advisory;
+            try writeCheckFinding(&stdout.interface, path, ack.marker_line, ack.kind_text, message, null, advisory, null);
         }
 
         for (findings.items, matched) |finding, acknowledged| {
-            if (!enforcedKind(finding.kind) or acknowledged) continue;
+            if (acknowledged) continue;
+            if (finding.kind == .vague_name) {
+                try writeCheckFinding(&stdout.interface, path, finding.line_number, finding.kind.name(), "consider a more precise declaration name", finding.line, true, finding.identifier);
+                continue;
+            }
+            if (!enforcedKind(finding.kind)) continue;
             failed = true;
             if (finding.kind == .pub_without_doc) {
                 try writeCheckFinding(
@@ -747,6 +706,8 @@ fn checkAcknowledgedProject(init: std.process.Init, project: Project, verbose: b
                     finding.kind.name(),
                     "public declaration requires /// documentation",
                     finding.line,
+                    false,
+                    null,
                 );
             } else {
                 try writeCheckFinding(
@@ -756,6 +717,8 @@ fn checkAcknowledgedProject(init: std.process.Init, project: Project, verbose: b
                     finding.kind.name(),
                     "acknowledgement required",
                     finding.line,
+                    false,
+                    null,
                 );
             }
         }
@@ -772,10 +735,11 @@ fn writeCheckAcknowledgement(
     line: usize,
     rule: []const u8,
     reason: []const u8,
+    advisory: bool,
 ) !void {
     try std.json.Stringify.value(.{
         .schema = "zig-audit.check/v1",
-        .type = "acknowledgement",
+        .type = if (advisory) "advisory_acknowledgement" else "acknowledgement",
         .path = path,
         .line = line,
         .rule = rule,
@@ -791,15 +755,18 @@ fn writeCheckFinding(
     rule: []const u8,
     message: []const u8,
     source: ?[]const u8,
+    advisory: bool,
+    identifier: ?[]const u8,
 ) !void {
     try std.json.Stringify.value(.{
         .schema = "zig-audit.check/v1",
-        .type = "finding",
+        .type = if (advisory) "advisory" else "finding",
         .path = path,
         .line = line,
         .rule = rule,
         .message = message,
         .source = source,
+        .identifier = identifier,
     }, .{ .emit_null_optional_fields = false }, writer);
     try writer.writeByte('\n');
 }
@@ -924,8 +891,8 @@ fn resolveAcknowledgements(
                 }
                 var other_unmatched = false;
                 for (findings, matched, 0..) |finding, acknowledged, index| {
-                    if (!enforcedKind(finding.kind) or finding.line_number != ack.target_line or acknowledged)
-                        continue;
+                    if (finding.line_number != ack.target_line or acknowledged) continue;
+                    if (!enforcedKind(finding.kind) and !(ack.kind == .vague_name and finding.kind == .vague_name)) continue;
                     if (finding.kind == ack.kind.?) {
                         matched[index] = true;
                         break :blk .acknowledged;
@@ -1156,6 +1123,16 @@ fn scanSource(
     source: [:0]const u8,
     findings: *std.ArrayList(Finding),
 ) !void {
+    return scanSourceWithNames(allocator, path, source, findings, false);
+}
+
+fn scanSourceWithNames(
+    allocator: Allocator,
+    path: []const u8,
+    source: [:0]const u8,
+    findings: *std.ArrayList(Finding),
+    names: bool,
+) !void {
     try scanPublicDocumentation(allocator, path, source, findings);
 
     var tokens: std.ArrayList(Token) = .empty;
@@ -1226,6 +1203,10 @@ fn scanSource(
                 if (kind) |value| try add(allocator, path, source, token.start, value, findings);
             },
             .identifier => {
+                if (names and isDeclarationName(tokens.items, index) and vagueName(token.text)) {
+                    try add(allocator, path, source, token.start, .vague_name, findings);
+                    findings.items[findings.items.len - 1].identifier = token.text;
+                }
                 if (std.mem.eql(u8, token.text, "anyerror")) {
                     try add(allocator, path, source, token.start, .any_error, findings);
                 } else if (std.mem.eql(u8, token.text, "anyopaque")) {
@@ -1242,6 +1223,45 @@ fn scanSource(
             else => {},
         }
     }
+}
+
+fn isDeclarationName(tokens: []const Token, index: usize) bool {
+    if (index == 0 or index + 1 >= tokens.len) return false;
+    const next = tokens[index + 1].tag;
+    switch (tokens[index - 1].tag) {
+        .keyword_const, .keyword_var => {
+            if (next != .equal and next != .colon) return false;
+            // A const qualifier in a pointer/slice type is not a declaration.
+            if (index >= 2) switch (tokens[index - 2].tag) {
+                .semicolon, .comma, .l_brace, .r_brace, .keyword_pub, .keyword_export, .keyword_comptime, .keyword_threadlocal => {},
+                else => return false,
+            };
+        },
+        .keyword_fn => if (next != .l_paren) return false,
+        else => return false,
+    }
+    if (index >= 2 and tokens[index - 2].tag == .keyword_extern) return false;
+    if (index >= 3 and tokens[index - 2].tag == .string_literal and tokens[index - 3].tag == .keyword_extern) return false;
+    return true;
+}
+
+fn vagueName(identifier: []const u8) bool {
+    // Quoted names are identifiers, but escaped spellings are not guessed.
+    const name = if (std.mem.startsWith(u8, identifier, "@\"") and std.mem.endsWith(u8, identifier, "\"")) identifier[2 .. identifier.len - 1] else identifier;
+    if (std.mem.indexOfScalar(u8, name, '\\') != null) return false;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= name.len) : (i += 1) {
+        const separator = i == name.len or name[i] == '_';
+        const camel_boundary = !separator and i > start and std.ascii.isUpper(name[i]) and
+            (std.ascii.isLower(name[i - 1]) or std.ascii.isDigit(name[i - 1]) or
+                (i + 1 < name.len and std.ascii.isUpper(name[i - 1]) and std.ascii.isLower(name[i + 1])));
+        if (!separator and !camel_boundary) continue;
+        const word = name[start..i];
+        if (std.ascii.eqlIgnoreCase(word, "core") or std.ascii.eqlIgnoreCase(word, "native") or std.ascii.eqlIgnoreCase(word, "engine")) return true;
+        start = if (separator) i + 1 else i;
+    }
+    return false;
 }
 
 fn runtimeSafetyOff(tokens: []const Token, index: usize) bool {
@@ -1607,7 +1627,7 @@ test "specific unreachable forms do not double report generic unreachable" {
 
 test "ruleset three enforces public docs and sharp observations" {
     inline for (std.meta.tags(Kind)) |kind| {
-        const expected = kind != .debug_assert and kind != .saturating_add_mul;
+        const expected = kind != .debug_assert and kind != .saturating_add_mul and kind != .vague_name;
         try std.testing.expectEqual(expected, enforcedKind(kind));
     }
     try std.testing.expect(!acknowledgeableKind(.pub_without_doc));

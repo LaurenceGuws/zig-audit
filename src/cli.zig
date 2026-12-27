@@ -39,6 +39,7 @@ pub const root: G.Command = .{
             .options = &.{
                 config_option,
                 .{ .name = "verbose", .short = 'v', .description = "Emit accepted acknowledgement records before summary" },
+                .{ .name = "names", .description = "Review vague declaration names without enforcing them" },
             },
             .examples = &.{ "zig-audit check", "zig-audit check --config /work/project/.zig-audit.json -v" },
         },
@@ -82,6 +83,7 @@ pub const root: G.Command = .{
 pub const CheckOptions = struct {
     config_path: []const u8 = default_config_path,
     verbose: bool = false,
+    names: bool = false,
 };
 
 /// Typed legacy migration arguments.
@@ -121,6 +123,7 @@ pub fn parseCommand(args: []const []const u8, scratch: []cli.Binding) ParseResul
             .check => .{ .check = .{
                 .config_path = call.effectiveOption("config").?.text,
                 .verbose = call.option("verbose") != null,
+                .names = call.option("names") != null,
             } },
             .accept => .{ .accept = .{ .config_path = call.effectiveOption("config").?.text } },
             .scan => .{ .scan = args[if (std.mem.eql(u8, args[1], "--")) @as(usize, 2) else 1..] },
@@ -161,7 +164,7 @@ fn compatibilityFailure(args: []const []const u8, failure: G.Failure) CliFailure
     }
     if (equal(first, "check") or equal(first, "accept")) {
         if (failure.code == .duplicate_option and std.mem.indexOfScalar(u8, argument orelse "", '=') == null) return .{
-            .message = if (equal(failure.subject orelse "", "verbose")) "verbose option specified more than once" else "config option specified more than once",
+            .message = if (equal(failure.subject orelse "", "verbose")) "verbose option specified more than once" else if (equal(failure.subject orelse "", "names")) "names option specified more than once" else "config option specified more than once",
             .argument = argument,
         };
         if (failure.code == .missing_value) return .{ .message = "--config requires a path", .argument = argument };

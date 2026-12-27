@@ -29,6 +29,25 @@ failing summary and process exit 1:
     {"schema":"zig-audit.check/v1","type":"finding","path":"src/main.zig","line":17,"rule":"discard","message":"acknowledgement required","source":"_ = value;"}
     {"schema":"zig-audit.check/v1","type":"summary","result":"fail","acknowledged":0,"files_checked":3}
 
+For a targeted name review, opt in explicitly:
+
+    zig-audit check --names
+
+This advisory indexes `const`, `var` and `fn` declaration identifiers with whole
+`core`, `native`, or `engine` components in snake_case and camel/PascalCase. It does not inspect
+comments, strings, imported member references, or external declarations, and
+never changes an enforced check's exit status or summary. The existing adjacent
+acknowledgement and reason format can record a legitimate protocol/platform term:
+
+    // zig-audit: acknowledge vague_name
+    // reason: Core modifiers is the protocol term.
+    const CoreModifiers = ...;
+
+Name findings and stale or malformed name acknowledgements are advisory records;
+`--names -v` also shows accepted name acknowledgements. The ordinary `check` and
+`scan` do not report these names. Upgrade every active checker before adding any
+`vague_name` source marker: older checkers will reject the previously unknown rule.
+
 For exploration without enforcement:
 
     zig-audit scan src build.zig

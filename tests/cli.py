@@ -125,7 +125,7 @@ def main() -> None:
             (["ch"], ["check"]),
             (["-v"], ["-v"]),
             (["check", "-v"], ["-v"]),
-            (["check", "-v", "-"], ["--config"]),
+            (["check", "-v", "-"], ["--config", "--names"]),
             (["check", "--config="], []),
             (["check", "--config", "-"], []),
             (["scan", "path", "-"], []),
@@ -246,6 +246,85 @@ def main() -> None:
         assert verbose_docs[0]["rule"] == "discard"
         assert verbose_docs[0]["line"] == 3
         assert verbose_docs[1]["acknowledged"] == 1
+
+        # Name review uses the same source-local acknowledgements without enforcement.
+        assert run(executable, ["check", "--names", "-v"], cwd=acknowledged_root, expected=0).stdout == verbose.stdout
+        names_root = scratch / "names"
+        names_source = "".join(line + "\n" for line in (
+            "const core = 1;",
+            "var nativeEngine = 2;",
+            "fn GPUCore() void {}",
+            'const @"engine" = 3;',
+            "const score = 4; const nativeish = 5; const engineered = 6;",
+            '// core native engine',
+            'const text = "core native engine";',
+            'const reference = api.nativeEngine;',
+            'const pointer: *const Core = undefined;',
+            'extern "platform" fn native_engine() void;',
+            'const imported = @import("native/core.zig");',
+            '// zig-audit: acknowledge vague_name',
+            '// reason: Core modifiers is the protocol term.',
+            'const CoreModifiers = 0;',
+            '// zig-audit: acknowledge vague_name',
+            '// reason: This is one legitimate declaration.',
+            'const native = 1; const engine = 2;',
+            '// zig-audit: acknowledge vague_name',
+            '// reason: A stale marker must remain visible in name review.',
+            'const precise = 0;',
+            '// zig-audit: acknowledge vague_name',
+            '// reason:',
+            'const engine_state = 0;',
+            '// zig-audit: acknowledge vague_name',
+            'const native_state = 0;',
+        ))
+        project(names_root, names_source)
+        assert run(executable, ["check"], cwd=names_root, expected=0).stdout == clean.stdout
+        assert run(executable, ["scan", "src/main.zig"], cwd=names_root, expected=0).stdout == ""
+        names = run(executable, ["check", "--names", "-v"], cwd=names_root, expected=0)
+        assert names.stderr == ""
+        names_docs = records(names.stdout)
+        findings = [doc for doc in names_docs if doc["type"] == "advisory" and "identifier" in doc]
+        assert [(doc["line"], doc["identifier"]) for doc in findings] == [
+            (1, "core"), (2, "nativeEngine"), (3, "GPUCore"), (4, '@"engine"'),
+            (17, "engine"), (23, "engine_state"), (25, "native_state"),
+        ], findings
+        accepted = [doc for doc in names_docs if doc["type"] == "advisory_acknowledgement"]
+        assert [(doc["line"], doc["reason"]) for doc in accepted] == [
+            (14, "Core modifiers is the protocol term."), (17, "This is one legitimate declaration."),
+        ]
+        rejected = [doc for doc in names_docs if doc["type"] == "advisory" and "identifier" not in doc]
+        assert [(doc["line"], doc["message"]) for doc in rejected] == [
+            (18, "stale acknowledgement has no matching finding on its target source line"),
+            (21, "acknowledgement reason is empty"),
+            (24, "acknowledgement requires an adjacent // reason: line"),
+        ]
+        assert names_docs[-1] == clean_docs[0]
+        assert run(executable, ["check", "--names", "-v"], cwd=names_root, expected=0).stdout == names.stdout
+        assert run(executable, ["check", "--names"], cwd=names_root, expected=0).stdout != names.stdout
+
+        stacked_root = scratch / "stacked-names"
+        project(stacked_root,
+            "// zig-audit: acknowledge vague_name\n"
+            "// reason: Native is the ABI term.\n"
+            "// zig-audit: acknowledge anytype\n"
+            "// reason: This fixture exercises an existing sharp rule.\n"
+            "const native: anytype = undefined;\n")
+        stacked = records(run(executable, ["check", "--names", "-v"], cwd=stacked_root, expected=0).stdout)
+        assert [doc["type"] for doc in stacked] == ["advisory_acknowledgement", "acknowledgement", "summary"]
+        assert stacked[-1]["acknowledged"] == 1
+        assert stacked[1:] == records(run(executable, ["check", "-v"], cwd=stacked_root, expected=0).stdout)
+
+        mixed_root = scratch / "mixed-names"
+        project(mixed_root,
+            "// zig-audit: acknowledge vague_name\n"
+            "// reason: Wrong target.\n"
+            "_ = value;\n")
+        mixed = run(executable, ["check"], cwd=mixed_root, expected=1)
+        mixed_names = run(executable, ["check", "--names"], cwd=mixed_root, expected=1)
+        mixed_docs = records(mixed_names.stdout)
+        assert mixed_docs[0]["type"] == "advisory"
+        assert mixed_docs[0]["message"] == "acknowledgement names the wrong rule for its target source line"
+        assert mixed_docs[1:] == records(mixed.stdout)
 
         failing_root = scratch / "failing"
         failing_config = project(failing_root, "_ = value;\n")
