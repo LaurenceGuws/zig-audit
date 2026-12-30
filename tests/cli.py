@@ -278,7 +278,6 @@ def main() -> None:
             'const native_state = 0;',
         ))
         project(names_root, names_source)
-        assert run(executable, ["check"], cwd=names_root, expected=0).stdout == clean.stdout
         assert run(executable, ["scan", "src/main.zig"], cwd=names_root, expected=0).stdout == ""
         names = run(executable, ["check", "--names", "-v"], cwd=names_root, expected=0)
         assert names.stderr == ""
@@ -300,7 +299,13 @@ def main() -> None:
         ]
         assert names_docs[-1] == clean_docs[0]
         assert run(executable, ["check", "--names", "-v"], cwd=names_root, expected=0).stdout == names.stdout
-        assert run(executable, ["check", "--names"], cwd=names_root, expected=0).stdout != names.stdout
+        default_names = run(executable, ["check"], cwd=names_root, expected=0)
+        assert default_names.stdout == run(executable, ["check", "--names"], cwd=names_root, expected=0).stdout
+        assert default_names.stdout != names.stdout
+        assert run(executable, ["check", "-v"], cwd=names_root, expected=0).stdout == names.stdout
+        assert [doc for doc in records(default_names.stdout) if doc["type"] != "summary"] == [
+            doc for doc in names_docs if doc["type"] == "advisory"
+        ]
 
         stacked_root = scratch / "stacked-names"
         project(stacked_root,
@@ -312,7 +317,7 @@ def main() -> None:
         stacked = records(run(executable, ["check", "--names", "-v"], cwd=stacked_root, expected=0).stdout)
         assert [doc["type"] for doc in stacked] == ["advisory_acknowledgement", "acknowledgement", "summary"]
         assert stacked[-1]["acknowledged"] == 1
-        assert stacked[1:] == records(run(executable, ["check", "-v"], cwd=stacked_root, expected=0).stdout)
+        assert stacked == records(run(executable, ["check", "-v"], cwd=stacked_root, expected=0).stdout)
 
         mixed_root = scratch / "mixed-names"
         project(mixed_root,
@@ -324,7 +329,7 @@ def main() -> None:
         mixed_docs = records(mixed_names.stdout)
         assert mixed_docs[0]["type"] == "advisory"
         assert mixed_docs[0]["message"] == "acknowledgement names the wrong rule for its target source line"
-        assert mixed_docs[1:] == records(mixed.stdout)
+        assert mixed_docs == records(mixed.stdout)
 
         failing_root = scratch / "failing"
         failing_config = project(failing_root, "_ = value;\n")

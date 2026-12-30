@@ -29,9 +29,9 @@ failing summary and process exit 1:
     {"schema":"zig-audit.check/v1","type":"finding","path":"src/main.zig","line":17,"rule":"discard","message":"acknowledgement required","source":"_ = value;"}
     {"schema":"zig-audit.check/v1","type":"summary","result":"fail","acknowledged":0,"files_checked":3}
 
-For a targeted name review, opt in explicitly:
-
-    zig-audit check --names
+Schema 2 checks include name review by default. The explicit --names spelling
+remains accepted for compatibility; both modes report the same advisories.
+Legacy schema 1 checks retain their original census and do not support name review.
 
 This advisory indexes `const`, `var` and `fn` declaration identifiers with whole
 `core`, `native`, or `engine` components in snake_case and camel/PascalCase. It does not inspect
@@ -44,8 +44,8 @@ acknowledgement and reason format can record a legitimate protocol/platform term
     const CoreModifiers = ...;
 
 Name findings and stale or malformed name acknowledgements are advisory records;
-`--names -v` also shows accepted name acknowledgements. The ordinary `check` and
-`scan` do not report these names. Upgrade every active checker before adding any
+`check -v` also shows accepted name acknowledgements. The exploratory `scan` remains
+unchanged. Upgrade every active checker before adding any
 `vague_name` source marker: older checkers will reject the previously unknown rule.
 
 For exploration without enforcement:
@@ -271,7 +271,7 @@ checks archive inventory, package identity, architecture, digest, and the exact
 `-v`/`--version` executable identities. Private-prefix qualification:
 
 ```sh
-./install --promote-artifact /private/stage/zig-audit-0.4.6-x86_64-linux.tar.xz \
+./install --promote-artifact /private/stage/zig-audit-0.4.7-x86_64-linux.tar.xz \
   --revision EXACT_40_CHARACTER_GIT_SHA \
   --sha256 EXACT_64_CHARACTER_ARCHIVE_SHA256 \
   --size EXACT_BYTE_COUNT \
@@ -288,7 +288,7 @@ that *existing* executable:
 ```sh
 ./install --status --prefix "$HOME/.local"
 # Review adoption_required and observed_sha256 against the existing trusted command.
-./install --promote-artifact /private/stage/zig-audit-0.4.6-x86_64-linux.tar.xz \
+./install --promote-artifact /private/stage/zig-audit-0.4.7-x86_64-linux.tar.xz \
   --revision EXACT_40_CHARACTER_GIT_SHA \
   --sha256 EXACT_64_CHARACTER_ARCHIVE_SHA256 \
   --size EXACT_BYTE_COUNT \

@@ -66,11 +66,11 @@ pub fn build(b: *std.Build) void {
     install_contract.addFileArg(b.path("tests/install.py"));
     install_contract.setName("zig-audit package/install lifecycle");
 
-    const native_completion = b.addSystemCommand(&.{ "python3", "-B" });
-    native_completion.addFileArg(b.path("tests/native_completion.py"));
-    native_completion.addArtifactArg(executable);
-    native_completion.setCwd(b.path("."));
-    b.step("native-completion-test", "Qualify generated registration in five installed native shells").dependOn(&native_completion.step);
+    const shell_completion = b.addSystemCommand(&.{ "python3", "-B" });
+    shell_completion.addFileArg(b.path("tests/native_completion.py"));
+    shell_completion.addArtifactArg(executable);
+    shell_completion.setCwd(b.path("."));
+    b.step("native-completion-test", "Qualify generated registration in five installed native shells").dependOn(&shell_completion.step);
 
     const check = b.step("check", "Compile, test, and audit zig-audit");
     check.dependOn(&executable.step);

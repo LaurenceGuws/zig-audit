@@ -39,7 +39,7 @@ pub const root: G.Command = .{
             .options = &.{
                 config_option,
                 .{ .name = "verbose", .short = 'v', .description = "Emit accepted acknowledgement records before summary" },
-                .{ .name = "names", .description = "Review vague declaration names without enforcing them" },
+                .{ .name = "names", .description = "Compatibility spelling for default schema 2 name review" },
             },
             .examples = &.{ "zig-audit check", "zig-audit check --config /work/project/.zig-audit.json -v" },
         },

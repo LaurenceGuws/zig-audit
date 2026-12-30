@@ -120,7 +120,7 @@ const Project = struct {
     root_path: []const u8,
 };
 
-const version = "0.4.6";
+const version = "0.4.7";
 const stable_ruleset: u32 = 3;
 const current_config_schema: u32 = 2;
 const legacy_config_schema: u32 = 1;
@@ -654,7 +654,7 @@ fn checkAcknowledgedProject(init: std.process.Init, project: Project, options: C
         const source = try init.arena.allocator().dupeSentinel(u8, bytes, 0);
 
         var findings: std.ArrayList(Finding) = .empty;
-        try scanSourceWithNames(init.arena.allocator(), path, source, &findings, options.names);
+        try scanSourceWithNames(init.arena.allocator(), path, source, &findings, true);
 
         const acknowledgements = try parseAcknowledgements(init.arena.allocator(), source);
         const matched = try init.arena.allocator().alloc(bool, findings.items.len);
@@ -664,7 +664,6 @@ fn checkAcknowledgedProject(init: std.process.Init, project: Project, options: C
 
         for (acknowledgements, resolutions) |ack, resolution| {
             const advisory = ack.kind == .vague_name;
-            if (advisory and !options.names) continue;
             if (resolution == .acknowledged) {
                 if (!advisory) summary.acknowledged += 1;
                 if (options.verbose) try writeCheckAcknowledgement(
