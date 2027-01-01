@@ -501,24 +501,26 @@ fn projectPath(allocator: Allocator, project: Project, path: []const u8) ![]cons
     return std.fs.path.join(allocator, &.{ project.root_path, path });
 }
 
+fn readSource(dir: std.Io.Dir, io: std.Io, allocator: Allocator, path: []const u8) ![:0]const u8 {
+    return dir.readFileAllocOptions(io, path, allocator, .limited(16 * 1024 * 1024), .of(u8), 0);
+}
+
+fn projectSource(io: std.Io, allocator: Allocator, project: Project, path: []const u8) ![:0]const u8 {
+    const access_path = try projectPath(allocator, project, path);
+    return readSource(.cwd(), io, allocator, access_path) catch |failure| switch (failure) {
+        error.FileNotFound => {
+            emitPathFailure(io, "SourceNotFound", "configured source file disappeared during audit", access_path);
+            return error.Reported;
+        },
+        else => return failure,
+    };
+}
+
 fn projectFindings(init: std.process.Init, project: Project) ![]Finding {
     const paths = try projectPaths(init, project);
     var findings: std.ArrayList(Finding) = .empty;
     for (paths) |path| {
-        const access_path = try projectPath(init.arena.allocator(), project, path);
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            init.io,
-            access_path,
-            init.arena.allocator(),
-            .limited(16 * 1024 * 1024),
-        ) catch |failure| switch (failure) {
-            error.FileNotFound => {
-                emitPathFailure(init.io, "SourceNotFound", "configured source file disappeared during audit", access_path);
-                return error.Reported;
-            },
-            else => return failure,
-        };
-        const source = try init.arena.allocator().dupeSentinel(u8, bytes, 0);
+        const source = try projectSource(init.io, init.arena.allocator(), project, path);
         try scanSource(init.arena.allocator(), path, source, &findings);
     }
     std.mem.sort(Finding, findings.items, {}, lessThan);
@@ -637,29 +639,22 @@ fn checkAcknowledgedProject(init: std.process.Init, project: Project, options: C
     var failed = false;
     var summary = CheckSummary{ .files_checked = paths.len };
 
+    var file_arena = std.heap.ArenaAllocator.init(init.gpa);
+    defer file_arena.deinit();
+    const allocator = file_arena.allocator();
     for (paths) |path| {
-        const access_path = try projectPath(init.arena.allocator(), project, path);
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            init.io,
-            access_path,
-            init.arena.allocator(),
-            .limited(16 * 1024 * 1024),
-        ) catch |failure| switch (failure) {
-            error.FileNotFound => {
-                emitPathFailure(init.io, "SourceNotFound", "configured source file disappeared during audit", access_path);
-                return error.Reported;
-            },
-            else => return failure,
-        };
-        const source = try init.arena.allocator().dupeSentinel(u8, bytes, 0);
+        // zig-audit: acknowledge discard
+        // reason: Failed capacity retention still resets all file-local borrows.
+        defer _ = file_arena.reset(.retain_capacity);
+        const source = try projectSource(init.io, allocator, project, path);
 
         var findings: std.ArrayList(Finding) = .empty;
-        try scanSourceWithNames(init.arena.allocator(), path, source, &findings, true);
+        try scanSourceWithNames(allocator, path, source, &findings, true);
 
-        const acknowledgements = try parseAcknowledgements(init.arena.allocator(), source);
-        const matched = try init.arena.allocator().alloc(bool, findings.items.len);
+        const acknowledgements = try parseAcknowledgements(allocator, source);
+        const matched = try allocator.alloc(bool, findings.items.len);
         @memset(matched, false);
-        const resolutions = try init.arena.allocator().alloc(AcknowledgementResolution, acknowledgements.len);
+        const resolutions = try allocator.alloc(AcknowledgementResolution, acknowledgements.len);
         resolveAcknowledgements(findings.items, acknowledgements, matched, resolutions);
 
         for (acknowledgements, resolutions) |ack, resolution| {
@@ -1037,13 +1032,7 @@ fn scanPath(
                     try arena.dupe(u8, entry.path)
                 else
                     try std.fs.path.join(arena, &.{ path, entry.path });
-                const bytes = try entry.dir.readFileAlloc(
-                    io,
-                    entry.basename,
-                    arena,
-                    .limited(16 * 1024 * 1024),
-                );
-                const source = try arena.dupeSentinel(u8, bytes, 0);
+                const source = try readSource(entry.dir, io, arena, entry.basename);
                 try scanSource(arena, display_path, source, findings);
             }
         },
@@ -1072,13 +1061,7 @@ fn scanFile(
     path: []const u8,
     findings: *std.ArrayList(Finding),
 ) !void {
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        arena,
-        .limited(16 * 1024 * 1024),
-    );
-    const source = try arena.dupeSentinel(u8, bytes, 0);
+    const source = try readSource(.cwd(), io, arena, path);
     try scanSource(arena, path, source, findings);
 }
 
