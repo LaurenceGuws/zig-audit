@@ -366,10 +366,13 @@ fn legacyBaselineKind(kind: Kind) bool {
     };
 }
 
-fn enforcedKind(kind: Kind) bool {
+const Review = enum { required, advisory, scan_only };
+
+fn review(kind: Kind) Review {
     return switch (kind) {
-        .debug_assert, .saturating_add_mul, .vague_name => false,
-        else => true,
+        .debug_assert, .saturating_add_mul => .scan_only,
+        .vague_name => .advisory,
+        else => .required,
     };
 }
 
@@ -658,7 +661,7 @@ fn checkAcknowledgedProject(init: std.process.Init, project: Project, options: C
         resolveAcknowledgements(findings.items, acknowledgements, matched, resolutions);
 
         for (acknowledgements, resolutions) |ack, resolution| {
-            const advisory = ack.kind == .vague_name;
+            const advisory = if (ack.kind) |kind| review(kind) == .advisory else false;
             if (resolution == .acknowledged) {
                 if (!advisory) summary.acknowledged += 1;
                 if (options.verbose) try writeCheckAcknowledgement(
@@ -686,11 +689,11 @@ fn checkAcknowledgedProject(init: std.process.Init, project: Project, options: C
 
         for (findings.items, matched) |finding, acknowledged| {
             if (acknowledged) continue;
-            if (finding.kind == .vague_name) {
+            if (review(finding.kind) == .advisory) {
                 try writeCheckFinding(&stdout.interface, path, finding.line_number, finding.kind.name(), "consider a more precise declaration name", finding.line, true, finding.identifier);
                 continue;
             }
-            if (!enforcedKind(finding.kind)) continue;
+            if (review(finding.kind) == .scan_only) continue;
             failed = true;
             if (finding.kind == .pub_without_doc) {
                 try writeCheckFinding(
@@ -886,7 +889,11 @@ fn resolveAcknowledgements(
                 var other_unmatched = false;
                 for (findings, matched, 0..) |finding, acknowledged, index| {
                     if (finding.line_number != ack.target_line or acknowledged) continue;
-                    if (!enforcedKind(finding.kind) and !(ack.kind == .vague_name and finding.kind == .vague_name)) continue;
+                    switch (review(finding.kind)) {
+                        .scan_only => continue,
+                        .advisory => if (ack.kind != finding.kind) continue,
+                        .required => {},
+                    }
                     if (finding.kind == ack.kind.?) {
                         matched[index] = true;
                         break :blk .acknowledged;
@@ -1455,7 +1462,7 @@ test "source acknowledgements bind exact rules to the next source line" {
     try std.testing.expectEqual(AcknowledgementResolution.acknowledged, resolutions[0]);
     try std.testing.expectEqual(AcknowledgementResolution.acknowledged, resolutions[1]);
     for (findings.items, matched) |finding, acknowledged| {
-        if (enforcedKind(finding.kind)) try std.testing.expect(acknowledged);
+        if (review(finding.kind) == .required) try std.testing.expect(acknowledged);
     }
 }
 
@@ -1610,7 +1617,7 @@ test "specific unreachable forms do not double report generic unreachable" {
 test "ruleset three enforces public docs and sharp observations" {
     inline for (std.meta.tags(Kind)) |kind| {
         const expected = kind != .debug_assert and kind != .saturating_add_mul and kind != .vague_name;
-        try std.testing.expectEqual(expected, enforcedKind(kind));
+        try std.testing.expectEqual(expected, review(kind) == .required);
     }
     try std.testing.expect(!acknowledgeableKind(.pub_without_doc));
     try std.testing.expect(acknowledgeableKind(.discard));

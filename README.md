@@ -104,7 +104,7 @@ routes are qualified. No global shell key binding is changed.
 
 The optional `zig build native-completion-test` gate drives all five native
 shells in isolated PTYs against the actual checker executable. It requires
-the five shells, PSReadLine and Python 3; ordinary build/test gates do not.
+the five shells, PSReadLine and Python 3. Ordinary tests do not need those shells.
 
 Software can read one offline grammar document:
 
@@ -315,6 +315,10 @@ The CLI module is fetched by an exact Git revision and Zig content hash in
 `build.zig.zon`. The checker engine is still independent of that interface
 layer. The dependency is compiled into the regular executable; no shared
 library or runtime package installation is required.
+
+For a Zig-only edit loop use `zig build test-unit`. The full `test` step also
+runs the CLI and installer contracts with Python 3. `check` includes `test`,
+self-audit and the applicable release footprint check.
 
 For normal source development:
 

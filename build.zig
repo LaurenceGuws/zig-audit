@@ -57,6 +57,10 @@ pub fn build(b: *std.Build) void {
 
     const run_tests = b.addRunArtifact(tests);
 
+    b.step("test-unit", "Run only the Zig unit tests").dependOn(&run_tests.step);
+    const test_step = b.step("test", "Run Zig tests and Python CLI and installer contracts");
+    test_step.dependOn(&run_tests.step);
+
     const cli_contract = b.addSystemCommand(&.{"python3"});
     cli_contract.addFileArg(b.path("tests/cli.py"));
     cli_contract.addArtifactArg(executable);
@@ -66,6 +70,9 @@ pub fn build(b: *std.Build) void {
     install_contract.addFileArg(b.path("tests/install.py"));
     install_contract.setName("zig-audit package/install lifecycle");
 
+    test_step.dependOn(&cli_contract.step);
+    test_step.dependOn(&install_contract.step);
+
     const shell_completion = b.addSystemCommand(&.{ "python3", "-B" });
     shell_completion.addFileArg(b.path("tests/native_completion.py"));
     shell_completion.addArtifactArg(executable);
@@ -74,9 +81,7 @@ pub fn build(b: *std.Build) void {
 
     const check = b.step("check", "Compile, test, and audit zig-audit");
     check.dependOn(&executable.step);
-    check.dependOn(&run_tests.step);
-    check.dependOn(&cli_contract.step);
-    check.dependOn(&install_contract.step);
+    check.dependOn(test_step);
     if (optimize == .safe and strip and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
         const footprint = b.addSystemCommand(&.{ "python3", "-B" });
         footprint.addFileArg(b.path("tests/release_footprint.py"));
@@ -89,9 +94,4 @@ pub fn build(b: *std.Build) void {
     audit.addArg("check");
     audit.setCwd(b.path("."));
     check.dependOn(&audit.step);
-
-    const test_step = b.step("test", "Run zig-audit tests");
-    test_step.dependOn(&run_tests.step);
-    test_step.dependOn(&cli_contract.step);
-    test_step.dependOn(&install_contract.step);
 }
