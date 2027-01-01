@@ -1,4 +1,7 @@
 """Opt-in real-shell smoke test for the product's generated registrations."""
+if not __debug__:
+    raise SystemExit("This test requires Python assertions; disable optimization")
+
 import errno
 import fcntl
 import json

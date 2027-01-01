@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+if not __debug__:
+    raise SystemExit("This test requires Python assertions; disable optimization")
+
 import hashlib
 import io
 import importlib.util

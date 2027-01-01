@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+if not __debug__:
+    raise SystemExit("This test requires Python assertions; disable optimization")
+
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os

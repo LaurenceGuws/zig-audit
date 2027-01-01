@@ -1,4 +1,7 @@
 """Keep the portable x86_64 ReleaseSafe artifact genuinely stripped and compact."""
+if not __debug__:
+    raise SystemExit("This test requires Python assertions; disable optimization")
+
 from pathlib import Path
 import struct
 import sys
