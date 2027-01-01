@@ -306,8 +306,10 @@ fn dispatch(init: std.process.Init, command: Command) !void {
 
 fn scanPaths(init: std.process.Init, paths: []const []const u8) ![]Finding {
     var findings: std.ArrayList(Finding) = .empty;
+    var scratch = std.heap.ArenaAllocator.init(init.gpa);
+    defer scratch.deinit();
     for (paths) |path| {
-        scanPath(init.io, init.gpa, init.arena.allocator(), path, &findings) catch |failure| {
+        scanPath(init, &scratch, path, &findings) catch |failure| {
             if (failure == error.FileNotFound) {
                 emitPathFailure(init.io, "PathNotFound", "scan path was not found", path);
                 return error.Reported;
@@ -522,9 +524,11 @@ fn projectSource(io: std.Io, allocator: Allocator, project: Project, path: []con
 fn projectFindings(init: std.process.Init, project: Project) ![]Finding {
     const paths = try projectPaths(init, project);
     var findings: std.ArrayList(Finding) = .empty;
+    var scratch = std.heap.ArenaAllocator.init(init.gpa);
+    defer scratch.deinit();
     for (paths) |path| {
-        const source = try projectSource(init.io, init.arena.allocator(), project, path);
-        try scanSource(init.arena.allocator(), path, source, &findings);
+        const source = try projectSource(init.io, scratch.allocator(), project, path);
+        try retainFindings(init.arena.allocator(), &scratch, path, source, &findings, .legacy);
     }
     std.mem.sort(Finding, findings.items, {}, lessThan);
     return findings.toOwnedSlice(init.arena.allocator());
@@ -559,7 +563,6 @@ fn legacyCensus(init: std.process.Init, findings: []const Finding) ![]u8 {
     var output = try std.Io.Writer.Allocating.initCapacity(init.arena.allocator(), 4096);
     defer output.deinit();
     for (findings) |finding| {
-        if (!legacyBaselineKind(finding.kind)) continue;
         try output.writer.print("{s}|{s}|{s}\n", .{
             finding.path,
             finding.kind.name(),
@@ -631,7 +634,7 @@ fn acceptProject(init: std.process.Init, config_path: []const u8) !void {
     const findings = try projectFindings(init, project);
     const actual = try legacyCensus(init, findings);
     const baseline_path = try projectPath(init.arena.allocator(), project, project.config.baseline.?);
-    try writeAtomic(init.io, init.arena.allocator(), baseline_path, actual);
+    try writeAtomic(init.io, baseline_path, actual);
     try writeAcceptResult(init.io, project);
 }
 
@@ -973,30 +976,12 @@ fn nextLine(lines: *std.mem.SplitIterator(u8, .scalar)) ?[]const u8 {
     return null;
 }
 
-fn writeAtomic(io: std.Io, allocator: Allocator, path: []const u8, bytes: []const u8) !void {
-    const parent_path = std.fs.path.dirname(path) orelse ".";
-    const leaf = std.fs.path.basename(path);
-    var parent = try std.Io.Dir.cwd().openDir(io, parent_path, .{ .iterate = true });
-    defer parent.close(io);
-
-    const temporary = try std.fmt.allocPrint(allocator, ".{s}.zig-audit.tmp", .{leaf});
-    defer allocator.free(temporary);
-    parent.deleteFile(io, temporary) catch |failure| switch (failure) {
-        error.FileNotFound => {},
-        else => return failure,
-    };
-    var file = try parent.createFile(io, temporary, .{ .truncate = true, .exclusive = true });
-    var open = true;
-    defer if (open) file.close(io);
-    // zig-audit: acknowledge empty_catch
-    // reason: Rollback cleanup is best-effort and must not replace the primary publication failure.
-    errdefer parent.deleteFile(io, temporary) catch {};
-
-    try file.writeStreamingAll(io, bytes);
-    try file.sync(io);
-    file.close(io);
-    open = false;
-    try parent.rename(temporary, parent, leaf, io);
+fn writeAtomic(io: std.Io, path: []const u8, bytes: []const u8) !void {
+    var staged = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer staged.deinit(io);
+    try staged.file.writeStreamingAll(io, bytes);
+    try staged.file.sync(io);
+    try staged.replace(io);
 }
 
 fn lessThan(_: void, left: Finding, right: Finding) bool {
@@ -1008,17 +993,19 @@ fn lessThan(_: void, left: Finding, right: Finding) bool {
 }
 
 fn scanPath(
-    io: std.Io,
-    allocator: Allocator,
-    arena: Allocator,
+    init: std.process.Init,
+    scratch: *std.heap.ArenaAllocator,
     path: []const u8,
     findings: *std.ArrayList(Finding),
 ) !void {
+    const io = init.io;
+    const arena = init.arena.allocator();
     const stat = try std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false });
     switch (stat.kind) {
         .file => {
             if (std.mem.endsWith(u8, path, ".zig")) {
-                try scanFile(io, arena, path, findings);
+                const source = try readSource(.cwd(), io, scratch.allocator(), path);
+                try retainFindings(arena, scratch, path, source, findings, .scan);
             }
         },
         .directory => {
@@ -1028,7 +1015,7 @@ fn scanPath(
             });
             defer directory.close(io);
 
-            var walker = try directory.walk(allocator);
+            var walker = try directory.walk(init.gpa);
             defer walker.deinit();
             while (try walker.next(io)) |entry| {
                 if (entry.kind != .file) continue;
@@ -1039,8 +1026,8 @@ fn scanPath(
                     try arena.dupe(u8, entry.path)
                 else
                     try std.fs.path.join(arena, &.{ path, entry.path });
-                const source = try readSource(entry.dir, io, arena, entry.basename);
-                try scanSource(arena, display_path, source, findings);
+                const source = try readSource(entry.dir, io, scratch.allocator(), entry.basename);
+                try retainFindings(arena, scratch, display_path, source, findings, .scan);
             }
         },
         else => {},
@@ -1062,14 +1049,33 @@ fn ignored(path: []const u8) bool {
     return false;
 }
 
-fn scanFile(
-    io: std.Io,
+// Paths outlive sorting. Source bytes and tokens do not: retain only the
+// lines used by the requested report, sharing repeated hits on the same line.
+fn retainFindings(
     arena: Allocator,
+    scratch: *std.heap.ArenaAllocator,
     path: []const u8,
+    source: [:0]const u8,
     findings: *std.ArrayList(Finding),
+    report: enum { scan, legacy },
 ) !void {
-    const source = try readSource(.cwd(), io, arena, path);
-    try scanSource(arena, path, source, findings);
+    // zig-audit: acknowledge discard
+    // reason: Failed capacity retention still resets all file-local borrows.
+    defer _ = scratch.reset(.retain_capacity);
+    var local: std.ArrayList(Finding) = .empty;
+    try scanSource(scratch.allocator(), path, source, &local);
+    var previous: ?usize = null;
+    for (local.items) |finding| {
+        if (report == .legacy and !legacyBaselineKind(finding.kind)) continue;
+        std.debug.assert(finding.identifier == null);
+        var retained = finding;
+        retained.line = if (previous == finding.line_number)
+            findings.items[findings.items.len - 1].line
+        else
+            try arena.dupe(u8, finding.line);
+        try findings.append(arena, retained);
+        previous = finding.line_number;
+    }
 }
 
 fn scanPublicDocumentation(

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -205,6 +207,16 @@ def main() -> None:
             "kind": "discard",
             "source": "_ = value;",
         }
+
+        # Both paths and repeated lines must survive reuse of the file arena.
+        tree = scratch / "tree"
+        tree.mkdir()
+        for name in ("beta", "alpha"):
+            (tree / f"{name}.zig").write_text(f"_ = {name}; _ = {name};\n")
+        recursive = run(executable, ["scan", "tree"], cwd=scratch, expected=0)
+        assert [(row["path"], row["source"]) for row in records(recursive.stdout)] == [
+            (f"tree/{name}.zig", f"_ = {name}; _ = {name};") for name in ("alpha", "beta") for _ in range(2)
+        ]
 
         dash_file = scratch / "-generated.zig"
         dash_file.write_text("_ = generated;\n")
@@ -461,6 +473,37 @@ def main() -> None:
             "result": "pass",
             "legacy_schema": 1,
         }]
+
+        # Pause a legacy writer between writing its stage and publishing it.
+        # A second accept must not unlink or replace that writer's file.
+        stage = legacy_root / ".reviewed.txt.zig-audit.tmp"
+        baseline = legacy_root / "reviewed.txt"
+        with stage.open("xb") as writer:
+            writer.write(b"still writing")
+            writer.flush()
+            baseline.unlink()
+            run(executable, ["accept", "--config", str(legacy_config)], cwd=clean_root, expected=0)
+            assert stage.exists() and os.path.samestat(stage.stat(), os.fstat(writer.fileno())), "accept replaced another writer's stage"
+            assert stage.read_bytes() == b"still writing"
+            assert baseline.read_text() == "src/main.zig|discard|_ = value;\n"
+
+        # Two publishers may finish in either order, but only a complete census may win.
+        other = legacy_root / "other.json"
+        other.write_text(json.dumps({**json.loads(legacy_config.read_text()), "include": ["other.zig"]}))
+        (legacy_root / "other.zig").write_text("_ = other;\n" * 512)
+        before = set(legacy_root.iterdir())
+        baseline.write_text("sentinel")
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            def publish(config: Path) -> None:
+                result = subprocess.run(
+                    [executable, "accept", "--config", config], cwd=clean_root,
+                    capture_output=True, text=True, check=True, timeout=10,
+                )
+                assert records(result.stdout)[0]["ok"]
+
+            list(workers.map(publish, (legacy_config, other)))
+        assert baseline.read_text() in ("src/main.zig|discard|_ = value;\n", "other.zig|discard|_ = other;\n" * 512)
+        assert set(legacy_root.iterdir()) == before
 
         schema2_accept = run(
             executable,
